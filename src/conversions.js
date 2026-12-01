@@ -105,6 +105,8 @@ function makePdf(streams, image) {
   const offsets = [];
   let position = 0;
   const push = (data) => { parts.push(data); position += data.length; };
+  push(bytes('%PDF-1.4\n%'));
+  push(new Uint8Array([0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
   const object = (id, body) => { offsets[id] = position; push(bytes(id + ' 0 obj\n' + body + '\nendobj\n')); };
   object(1, '<< /Type /Catalog /Pages 2 0 R >>');
   const pageIds = streams.map((_, index) => 3 + index * (image ? 3 : 2));
