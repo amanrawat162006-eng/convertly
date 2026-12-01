@@ -1,6 +1,20 @@
 const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif', 'tif', 'tiff', 'ico']);
 const textExtensions = new Set(['txt', 'md', 'csv', 'json', 'xml', 'html', 'htm', 'rtf', 'yaml', 'yml', 'ini', 'log']);
 export const imageTargets = new Set(['png', 'jpg', 'webp', 'avif', 'bmp', 'ico', 'svg']);
+const canvasOutputSupport = new Map();
+
+function supportsCanvasOutput(mime) {
+  if (!canvasOutputSupport.has(mime)) {
+    let supported = false;
+    try {
+      supported = document.createElement('canvas').toDataURL(mime).startsWith('data:' + mime);
+    } catch {
+      supported = false;
+    }
+    canvasOutputSupport.set(mime, supported);
+  }
+  return canvasOutputSupport.get(mime);
+}
 
 export function extension(name) {
   return (name.split('.').pop() || '').toLowerCase();
@@ -14,7 +28,58 @@ export function isText(file) {
   return textExtensions.has(extension(file.name)) || file.type.startsWith('text/') || file.type === 'application/json' || file.type === 'application/xml';
 }
 
-function imageBlob(file, target) {
+export function availableTargets(file) {
+  if (isImage(file)) {
+    const targets = new Set([...imageTargets, 'pdf']);
+    const source = extension(file.name);
+    const sameFormat = source === 'jpeg' ? 'jpg' : source;
+    targets.delete(sameFormat);
+    const canvasFormats = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', avif: 'image/avif' };
+    Object.entries(canvasFormats).forEach(([target, mime]) => {
+      if (!supportsCanvasOutput(mime)) targets.delete(target);
+    });
+    return targets;
+  }
+  if (isText(file)) {
+    const targets = new Set([...textExtensions, 'pdf']);
+    const source = extension(file.name);
+    const sameFormat = source === 'htm' ? 'html' : source === 'yml' ? 'yaml' : source;
+    targets.delete(sameFormat);
+    return targets;
+  }
+  return new Set();
+}
+
+export async function compressionCandidates(file) {
+  if (isImage(file)) {
+    const outputFormat = supportsCanvasOutput('image/webp') ? 'webp' : 'jpg';
+    const levels = [
+      { quality: 0.9, label: 'High quality' },
+      { quality: 0.78, label: 'Balanced' },
+      { quality: 0.65, label: 'Compact' },
+      { quality: 0.5, label: 'Smaller' },
+      { quality: 0.35, label: 'Smallest' },
+    ];
+    const candidates = [];
+    const seenSizes = new Set();
+    for (const level of levels) {
+      const blob = await imageBlob(file, outputFormat, level.quality);
+      if (blob.size < file.size && !seenSizes.has(blob.size)) {
+        candidates.push({ blob, extension: outputFormat, size: blob.size, label: level.label });
+        seenSizes.add(blob.size);
+      }
+    }
+    return candidates;
+  }
+  if (!('CompressionStream' in globalThis)) {
+    throw new Error('GZIP compression is not available in this browser.');
+  }
+  const compressed = await new Response(file.stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();
+  const blob = new Blob([compressed], { type: 'application/gzip' });
+  return blob.size < file.size ? [{ blob, extension: 'gz', size: blob.size, label: 'GZIP' }] : [];
+}
+
+function imageBlob(file, target, quality) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const image = new Image();
@@ -86,7 +151,7 @@ function imageBlob(file, target) {
           return;
         }
         resolve(blob);
-      }, mime, target === 'jpg' ? 0.92 : undefined);
+      }, mime, quality ?? (target === 'jpg' ? 0.92 : undefined));
     };
     image.src = url;
   });

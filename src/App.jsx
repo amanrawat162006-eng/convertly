@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
-import { convertFile, extension } from './conversions.js';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { availableTargets, compressionCandidates, convertFile, extension } from './conversions.js';
 
 const formats = [
   { id: 'png', label: 'PNG' }, { id: 'jpg', label: 'JPG' }, { id: 'pdf', label: 'PDF' },
@@ -41,9 +41,9 @@ function UploadIllustration({ dragging, reduceMotion }) {
   );
 }
 
-function FormatPicker({ value, onChange }) {
+function FormatPicker({ value, onChange, options, operation, onCompress }) {
   return (
-    <div className="format-control"><span className="format-label">Convert to</span><div className="format-options" role="group" aria-label="Output format">{formats.map((format) => <button className={'format-option' + (value === format.id ? ' is-selected' : '')} key={format.id} type="button" aria-pressed={value === format.id} onClick={() => onChange(format.id)}>{format.label}</button>)}</div></div>
+    <div className="format-control"><span className="format-label">Convert to</span><div className="format-options" role="group" aria-label="Output format or compression">{options.length ? options.map((format) => <button className={'format-option' + (operation === 'convert' && value === format.id ? ' is-selected' : '')} key={format.id} type="button" aria-pressed={operation === 'convert' && value === format.id} onClick={() => onChange(format.id)}>{format.label}</button>) : <span className="format-empty">No compatible formats for these files.</span>}<button className={'format-option format-option--compress' + (operation === 'compress' ? ' is-selected' : '')} type="button" aria-pressed={operation === 'compress'} onClick={onCompress}>Compress</button></div></div>
   );
 }
 
@@ -62,13 +62,67 @@ function FileCard({ item, onRemove, reduceMotion, busy }) {
 export default function App() {
   const [items, setItems] = useState([]);
   const [target, setTarget] = useState('png');
+  const [operation, setOperation] = useState('convert');
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [compressionLoading, setCompressionLoading] = useState(false);
+  const [compressionPlans, setCompressionPlans] = useState([]);
+  const [compressionChoices, setCompressionChoices] = useState({});
   const [toast, setToast] = useState('');
   const inputRef = useRef(null);
   const donationButtonRef = useRef(null);
   const reduceMotion = useReducedMotion();
   const readyCount = items.filter((item) => item.status !== 'Converting').length;
+  const compatibleFormats = useMemo(() => {
+    if (!items.length) return formats;
+    const perFileTargets = items.map((item) => availableTargets(item.file));
+    return formats.filter((format) => perFileTargets.every((targets) => targets.has(format.id)));
+  }, [items]);
+  const compressionAvailable = compressionPlans.some((plan) => plan.options.length > 0);
+  const actionDisabled = !items.length || busy
+    || (operation === 'convert' && (!readyCount || !compatibleFormats.length))
+    || (operation === 'compress' && (compressionLoading || !compressionAvailable));
+  const actionLabel = busy
+    ? (operation === 'compress' ? 'Compressing…' : 'Converting…')
+    : compressionLoading && operation === 'compress'
+      ? 'Finding sizes…'
+      : operation === 'compress' ? 'Compress' : 'Convert';
+
+  useEffect(() => {
+    if (compatibleFormats.length && !compatibleFormats.some((format) => format.id === target)) {
+      setTarget(compatibleFormats[0].id);
+    }
+  }, [compatibleFormats, target]);
+
+  useEffect(() => {
+    if (operation !== 'compress' || !items.length) {
+      setCompressionPlans([]);
+      setCompressionChoices({});
+      setCompressionLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setCompressionLoading(true);
+    setCompressionChoices({});
+    setCompressionPlans(items.map((item) => ({ item, options: [], loading: true })));
+    (async () => {
+      for (const item of items) {
+        let options = [];
+        let error = '';
+        try {
+          options = await compressionCandidates(item.file);
+        } catch (reason) {
+          error = reason.message;
+        }
+        if (cancelled) return;
+        setCompressionPlans((current) => current.map((plan) => plan.item.id === item.id ? { ...plan, options, loading: false, error } : plan));
+        if (options.length) setCompressionChoices((current) => ({ ...current, [item.id]: 0 }));
+      }
+    })().finally(() => {
+      if (!cancelled) setCompressionLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [operation, items]);
 
   useEffect(() => {
     const host = donationButtonRef.current;
@@ -105,7 +159,7 @@ export default function App() {
   }
 
   async function convertAll() {
-    if (!readyCount || busy) return;
+    if (!readyCount || !compatibleFormats.length || busy) return;
     setBusy(true);
     setToast('');
     let converted = 0;
@@ -124,6 +178,38 @@ export default function App() {
     setBusy(false);
     setToast(converted ? converted + ' file' + (converted === 1 ? '' : 's') + ' converted' : 'No files were converted');
     window.setTimeout(() => setToast(''), 2600);
+  }
+
+  async function compressAll() {
+    if (!items.length || busy || compressionLoading) return;
+    setBusy(true);
+    setToast('');
+    let compressedCount = 0;
+    let skippedCount = 0;
+    let originalBytes = 0;
+    let compressedBytes = 0;
+    for (const plan of compressionPlans) {
+      const item = plan.item;
+      const option = plan.options[compressionChoices[item.id] ?? 0];
+      if (!option) {
+        skippedCount += 1;
+        continue;
+      }
+      const outputName = option.extension === 'gz'
+        ? item.file.name + '.gz'
+        : item.file.name.replace(/\.[^.]*$/, '') + '.compressed.' + option.extension;
+      saveFile(option.blob, outputName);
+      compressedCount += 1;
+      originalBytes += item.file.size;
+      compressedBytes += option.size;
+    }
+    setBusy(false);
+    const savedPercent = originalBytes ? Math.round((1 - compressedBytes / originalBytes) * 100) : 0;
+    const message = compressedCount
+      ? 'Compressed ' + compressedCount + ' file' + (compressedCount === 1 ? '' : 's') + ' · ' + savedPercent + '% smaller' + (skippedCount ? ' · ' + skippedCount + ' skipped' : '')
+      : 'No smaller compression option is available for these files.';
+    setToast(message);
+    window.setTimeout(() => setToast(''), 3200);
   }
 
   function cancelQueue() {
@@ -148,8 +234,9 @@ export default function App() {
         </motion.div>
         <div className="file-guidance"><span>Accepted formats: Images, text, CSV, JSON and XML</span><span>Processed locally</span></div>
         <AnimatePresence initial={false}>{items.length > 0 && <motion.section className="file-queue" initial={reduceMotion ? false : { opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={reduceMotion ? undefined : { opacity: 0, height: 0 }} transition={transition} aria-label="Selected files"><div className="queue-heading"><h2>Selected files <span>({items.length})</span></h2><button type="button" onClick={() => inputRef.current?.click()} disabled={busy}>+ Add files</button></div><ul>{items.map((item) => <FileCard key={item.id} item={item} onRemove={removeFile} reduceMotion={reduceMotion} busy={busy}/>)}</ul></motion.section>}</AnimatePresence>
-        <FormatPicker value={target} onChange={setTarget}/>
-        <div className="actions"><motion.button className="cancel-button" type="button" onClick={cancelQueue} disabled={!items.length || busy} whileHover={reduceMotion ? undefined : { y: -1 }} whileTap={reduceMotion ? undefined : { scale: .98 }} transition={transition}>Cancel</motion.button><motion.button className="convert-button" type="button" onClick={convertAll} disabled={!readyCount || busy} whileHover={reduceMotion || !readyCount ? undefined : { y: -1 }} whileTap={reduceMotion || !readyCount ? undefined : { scale: .98 }} transition={transition}>{busy ? 'Converting…' : 'Convert'}</motion.button></div>
+        <FormatPicker value={target} onChange={(format) => { setTarget(format); setOperation('convert'); }} options={compatibleFormats} operation={operation} onCompress={() => setOperation('compress')}/>
+        <AnimatePresence initial={false}>{operation === 'compress' && <motion.section className="compression-panel" initial={reduceMotion ? false : { opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={reduceMotion ? undefined : { opacity: 0, height: 0 }} transition={transition} aria-label="Compression size options"><h2>Current size &amp; compression options</h2>{!items.length && <p className="compression-empty">Add files to see available compressed sizes.</p>}{compressionPlans.map((plan) => <div className="compression-file" key={plan.item.id}><div className="compression-file-info"><strong title={plan.item.file.name}>{plan.item.file.name}</strong><span>Current size: {fileSize(plan.item.file.size)}</span></div>{plan.loading ? <span className="compression-empty">Finding possible sizes…</span> : plan.options.length ? <div className="compression-sizes">{plan.options.map((option, index) => <button className={'compression-size' + ((compressionChoices[plan.item.id] ?? 0) === index ? ' is-selected' : '')} key={option.size} type="button" aria-pressed={(compressionChoices[plan.item.id] ?? 0) === index} onClick={() => setCompressionChoices((current) => ({ ...current, [plan.item.id]: index }))}><strong>{fileSize(option.size)}</strong><span>{option.label}</span></button>)}</div> : <span className="compression-empty">{plan.error || 'No smaller size available.'}</span>}</div>)}</motion.section>}</AnimatePresence>
+        <div className="actions"><motion.button className="cancel-button" type="button" onClick={cancelQueue} disabled={!items.length || busy} whileHover={reduceMotion ? undefined : { y: -1 }} whileTap={reduceMotion ? undefined : { scale: .98 }} transition={transition}>Cancel</motion.button><motion.button className="convert-button" type="button" onClick={operation === 'compress' ? compressAll : convertAll} disabled={actionDisabled} whileHover={reduceMotion || actionDisabled ? undefined : { y: -1 }} whileTap={reduceMotion || actionDisabled ? undefined : { scale: .98 }} transition={transition}>{actionLabel}</motion.button></div>
       </motion.section>
       <footer className="site-footer">
         <span className="footer-brand">convertly</span>
