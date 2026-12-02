@@ -15,5 +15,15 @@
   },
   "devDependencies": {
     "vite": "^8.4.0"
-  }
+  },
+  "description": "Browser-based file conversion and compression with local processing.",
+  "keywords": [
+    "file-converter",
+    "file-compression",
+    "react",
+    "vite",
+    "motion",
+    "client-side",
+    "privacy"
+  ]
 }
