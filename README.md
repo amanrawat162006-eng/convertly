@@ -2,6 +2,7 @@
   <img src="docs/convertly-banner.svg" alt="Convertly — convert files, keep them local" width="100%" />
   <p><strong>A browser-first file converter and compressor.</strong><br />Convert common formats without sending your files to a server.</p>
   <p>
+    <a href="https://convertly.wenspire.tech"><strong>Open the live app →</strong></a><br />
     <a href="https://github.com/amanrawat162006-eng/convertly/stargazers"><img src="https://img.shields.io/github/stars/amanrawat162006-eng/convertly?style=flat&color=458ac4" alt="GitHub stars" /></a>
     <a href="https://github.com/amanrawat162006-eng/convertly/commits/main"><img src="https://img.shields.io/github/last-commit/amanrawat162006-eng/convertly?style=flat&color=458ac4" alt="Last commit" /></a>
     <img src="https://img.shields.io/badge/processing-in%20your%20browser-477d66?style=flat" alt="Processed in your browser" />
